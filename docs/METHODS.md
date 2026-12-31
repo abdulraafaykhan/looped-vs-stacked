@@ -506,3 +506,125 @@ A record with `under_load` false therefore does not prove that the machine was i
 ```
 
 with `<logs-dir>` defaulting to `logs`, which is git-ignored. It has one row per training step from step 1 and the columns `step`, `train_loss`, `grad_norm`, `lr`, `train_acc`, `test_acc`, `test_loss` and `elapsed_seconds`. The three evaluation columns are filled only at Eval_Points; the step-0 evaluation goes into the history only. A run that starts overwrites any earlier log at the same path. The log is for inspection; no reported number is read from it.
+
+## 17 Task B: pointer chasing data
+
+**Example.** One Example is built from a Path of `E + 1 = 17` distinct node ids `v_0 → v_1 → … → v_16`, drawn uniformly from the `N = 64` ids. The Path is the first 17 entries of a uniform random permutation of `0..63`, so no id repeats and no rejection step is needed. The Path has `E = 16` Edges `(v_i, v_{i+1})`. The Edges are presented in an order drawn uniformly at random per Example, one Edge per position, at positions 0 to 15. Position 16 holds the query `(s, k)`: the hop count `k` and the start node `s = v_j`, with `j` drawn uniformly from `0..16−k`. The target is `v_{j+k}`, the node reached by following the Edges `k` times from `s`.
+
+**Hop counts.** Train_Hops are `{1, …, 6}`. In training, `k` is drawn uniformly from Train_Hops for each Example. Eval_Hops are `{1, …, 12}`; hops 7 to 12 are out of range.
+
+**Draw order.** All random numbers of a batch come from one `torch.Generator` passed by the caller, in this order: the hop counts, the Paths, the Edge orders, then `j`. The fixed order makes batches repeatable from the seed, and sampling leaves the PyTorch global generator unchanged. A hop count below 1 or above 16, a batch size below 1 or an empty hop set raises a `ValueError` that names the value.
+
+**Train_Stream.** Training batches are drawn on the fly from a generator seeded with the run seed. No training set is stored, so a model cannot overfit a fixed set of Examples.
+
+**Val_Set and Test_Set.** Both hold 5,000 Examples for each hop count in Eval_Hops, 60,000 Examples per set, in blocks ordered by hop count. The Val_Set is built from seed 1,000,001 and the Test_Set from seed 2,000,002. Every Task B run uses the same two sets, so comparisons between models are paired. The two seeds are far from the run seeds 0 to 4 and the Tuning_Seed 1000.
+
+**Val_Fast.** Val_Fast is the first 1,000 Val_Set Examples of each hop count in Train_Hops, 6,000 Examples. It is used for validation during training because a pass over it costs a tenth of a pass over the full Val_Set.
+
+**Pointer_Embedder.** The embedder has three learned tables: `E_src` and `E_dst` with 64 rows each, and `E_hop` with 12 rows, one per hop count in Eval_Hops. An Edge `(u, v)` at positions 0 to 15 becomes `E_src[u] + E_dst[v]`. The query `(s, k)` at position 16 becomes `E_src[s] + E_hop[k − 1]`. The output has shape `(batch, 17, d)` and the embedder holds `(64 + 64 + 12)·d = 140·d` parameters. Task B models have 64 output classes and read logits at position 16 only.
+
+**Why one Edge per position.** Putting a whole Edge in one position keeps the sequence at 17 positions, so a run is cheap enough for a CPU. It also makes each hop one lookup: the query position has to find the position whose `E_src` part matches the current node and read its `E_dst` part. The cost is a less natural input than plain text tokens, where an Edge would span several positions and a model would first have to group them. Results on this input may not carry over to text.
+
+**Why the query is last.** Attention is causal, so only the last position sees every Edge. The Edge order is random, so position carries no information about the Path. RoPE is still applied, as in every other model of the study (section 4).
+
+**Untrained hop rows.** Training draws `k` only from Train_Hops, so the `E_hop` rows for hops 7 to 12 receive no gradient in training. They keep their initial values, apart from the decay that AdamW applies to every parameter. Out-of-range evaluation therefore asks the model to read a hop embedding it never learned. This limits what out-of-range accuracy can show about extrapolation (H3).
+
+## 18 Task B training and evaluation
+
+**Loss.** The loss is cross-entropy over the 64 node ids at position 16 only. Positions 0 to 15 hold Edges and have no target, so a loss there would train the model to predict something the task does not ask for.
+
+**Optimizer.** AdamW with weight decay 0.1, gradient-norm clipping at 1.0 and batch size 128. Every model and Variant trains for the same number of steps S (section 19) with the same batch size.
+
+**Schedules.** Both schedules raise the learning rate linearly from 0 to its peak over the first 200 steps. `warmup_cosine` then decays it along a cosine to 0 at step S. `warmup_constant` holds it at the peak. Final and tuning runs use `warmup_cosine`. The Pilot uses `warmup_constant`, because under a cosine schedule the step at which accuracy stops rising would depend on the pilot length.
+
+**Validation.** At every step that is a multiple of 200, and at step S, the model is evaluated on Val_Fast. The step and the in-range accuracy are appended to the run's validation curve. Val_Accuracy is the exact-match accuracy pooled over the in-range hop counts.
+
+**Best_State.** Before training, the Best_State is a copy of the initial weights with accuracy −1, so a run that diverges before its first validation still has a defined final evaluation. When a validation result is strictly higher than every earlier result of the run, the weights are copied to the Best_State, which is kept in memory.
+
+**Final evaluation.** When training ends, the Best_State is loaded and evaluated on the full Val_Set for every hop count in Eval_Hops. The inference wall-clock per 1,000 Examples is measured during this pass. Runs of a final or variant stage then evaluate the Best_State on the Test_Set once. Pilot and tuning runs never build or evaluate the Test_Set and write no test fields, so selection cannot touch test data.
+
+**Divergence.** If the training loss is not finite at a step, training stops, the run is marked diverged with that step, and the final evaluation of the Best_State still runs.
+
+**Variants.**
+
+- `fixed`: input injection on, `L0` loops at every step.
+- `random`: input injection on. Each training batch uses a loop count drawn with `loops.draw_loops(L0, generator)` from Loop_Range (section 10), using a generator owned by the run. Validation and test run at `L0` loops.
+- `noinj`: input injection off (`input_injection = false`), `L0` loops at every step.
+
+**Seeds.** Model initialization uses the global generator seeded with the run seed. The Train_Stream uses its own generator seeded with the run seed. The loop-count generator of `random` runs is seeded with the run seed plus 100,000, so loop draws do not shift the data stream. Two runs with the same seed and different models or Variants therefore see the same training batches.
+
+**Metrics.** Each run writes, for every hop count in Eval_Hops and every evaluated set: the number correct, the number of Examples, the accuracy and the Wilson 95% interval bounds (section 15). It also writes:
+
+- the in-range mean accuracy (mean over hops 1 to 6), the out-of-range mean accuracy (mean over hops 7 to 12) and the chance level 1/64;
+- the validation curve, the step of the Best_State and its Val_Fast accuracy;
+- steps to 90%: the first validation step at which Val_Fast accuracy is 0.90 or higher, or null if no step reaches 0.90;
+- the diverged flag and the divergence step or null;
+- the number of loss spikes. A step `t > 100` is a spike step when its training loss is more than 3 times the median of the losses at steps `t − 100` to `t − 1`. Consecutive spike steps count as one spike;
+- the analytic forward FLOPs per example from `flops.formula_flops` at `T = 17` (section 8) as the primary compute measure, the training wall-clock in seconds and the inference wall-clock per 1,000 Examples;
+- the learning rate, weight decay, S, warmup steps, schedule, batch size, `d`, Variant, stage and seed;
+- the block-only parameter count `k·(12·d² + 2·d)` as the headline number and the total count (section 7).
+
+Records are written through the M2 run-record code (section 16), with the same git, version, wall-clock and `under_load` fields.
+
+## 19 Pilot, step count and stop gate
+
+The step count S and the width `d` are fixed by the rule below, written before any Pilot run.
+
+**Step_Cap.** For a width `d`, let `r` be the lowest per-process steps-per-second value among depth-6 models with input injection on, at width `d`, with 5 processes and 1 thread each, in the committed benchmark file `results/bench/bench_20261231T153335Z_task_b.csv`. Then
+
+```
+Step_Cap(d) = 200·⌊2400·r·0.9 / 200⌋
+```
+
+2400 seconds is the 40-minute limit for one run. The factor 0.9 reserves a tenth of that time for validation and the final evaluation. The 5 × 1 layout is the one the Pipeline uses.
+
+**Pilot.** The Pilot trains `6x1` and `1x6` with Variant `fixed`, learning rate 1e-3, the `warmup_constant` schedule and the Tuning_Seed 1000, for
+
+```
+pilot_steps(d) = 200·⌈1.5·Step_Cap(d) / 200⌉
+```
+
+steps. Any Plateau_Step up to Step_Cap is then followed by at least half as many steps again. The Pilot runs two processes with two threads each.
+
+**Plateau_Step.** The first validation step at which a Pilot run's Val_Fast accuracy is within 0.01 of that run's maximum Val_Fast accuracy.
+
+**Step choice.** When the Pilot at width `d` finishes,
+
+```
+S = min(Step_Cap(d), 200·⌈1.5·max(Plateau_Steps) / 200⌉)
+```
+
+where the maximum is over the two Pilot runs.
+
+**Width rule.** If both Pilot runs at `d = 128` have a Plateau_Step at or below Step_Cap(128), `d = 128` is chosen. Otherwise the Pilot is run again at `d = 64`, `d = 64` is chosen, and the step choice is applied at `d = 64`.
+
+**cap_binds.** The flag is true when S equals Step_Cap and `1.5·max(Plateau_Steps)` is above Step_Cap. In that case the runs are shorter than the rule would want, and the report says so.
+
+**Stop_Gate.** The gate passes when the Wilson 95% lower bound of the `6x1` Pilot run's Best_State accuracy on the full Val_Set at `k = 1` is at least 0.25, which is 16 times the chance level 1/64. The gate uses validation data, not test data. If it fails, at most three fix attempts are made, each limited to code bugs, the learning rate within `{3e-4, 1e-3, 3e-3}` or the warmup length, with no change to the task definitions, the model grid or the metrics. The `6x1` Pilot run is repeated after each attempt. If the gate still fails, the Pipeline is not launched.
+
+**Pilot_Summary.** `results/task_b_pilot/pilot_summary.json` holds Step_Cap, the Plateau_Step of each Pilot run, the chosen S and `d`, `cap_binds`, and the Stop_Gate result with the accuracy and both Wilson bounds. `configs/task_b.yaml` takes its `steps` and `d_model` from this file, and a test checks that the two agree.
+
+## 20 Tuning protocol and run plan
+
+**Search.** Every configuration gets the same search: one run per learning rate in `{3e-4, 1e-3, 3e-3}` with the Tuning_Seed 1000. Weight decay is fixed at 0.1 and is not searched. The tuning seed is separate from the final seeds, so selection noise does not enter the final runs.
+
+**Selection.** For each configuration, the learning rate whose Best_State has the highest in-range Val_Accuracy on the full Val_Set is selected. On a tie the smaller learning rate is chosen. Selection never reads hops 7 to 12, because that would select on extrapolation, and never reads the Test_Set. The selected rates, weight decay 0.1, the in-range Val_Accuracy of each candidate and the Tuning_Seed are written to `results/task_b_tuning/selected_hparams.json`, computed from the tuning records only.
+
+**Configurations.** The seven models of the grid with Variant `fixed` are tuned. `1x6` with Variant `noinj` is tuned separately, because removing input injection may change the best rate. `random` runs reuse the rate selected for `fixed` of the same model.
+
+**Final seeds.** Final runs use seeds 0, 1, 2, 3 and 4. Every model receives the same seed values, so runs with equal seeds see the same Train_Stream and paired differences are possible (section 15).
+
+**Stage order.** The Pipeline runs its stages one after another. Runs inside a stage run in parallel, 5 processes with 1 thread each.
+
+| Stage | Runs | Task B runs |
+|---|---|---|
+| 1 Task B tuning | 7 models × 3 learning rates, `fixed`, seed 1000 | 21 |
+| 2 Task B final seeds | 7 models × 5 seeds, `fixed` | 35 |
+| 3 Task A | the Task A configs of M2 | 0 |
+| 4a Variants | `1x6 random` × 5 seeds; `1x6 noinj` tuning × 3 learning rates | 5 + 3 |
+| 4b Variants | `1x6 noinj` × 5 seeds | 5 |
+| 5 Optional | `2x3 random` and `3x2 random` × 5 seeds, only with `--include-optional` | 10 |
+
+Stages 1 to 4b hold 21 + 35 + 5 + 3 + 5 = 69 Task B runs, and the optional stage adds 10. A run counts as finished when its `metrics.json` exists. A restarted Pipeline skips finished runs and reruns the others from step 0. If a run fails, the other runs of its stage finish and the Pipeline stops before the next stage.
+
+**Results folders.** Pilot runs go to `results/task_b_pilot/`, with variant folder `fixed_d<d>`. Tuning runs go to `results/task_b_tuning/`, with variant folder `<variant>_lr<lr>`, for example `fixed_lr1e-03`. Final and variant runs go to `results/task_b/`. Keeping the three apart means tables built from `results/task_b/` cannot include a pilot or tuning run by mistake.
