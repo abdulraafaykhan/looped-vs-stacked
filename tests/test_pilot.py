@@ -1,10 +1,14 @@
 """Tests for the Task B step-count rule, width rule and stop gate in `pilot.py`."""
 
+import importlib.util
+import json
 import math
 import random
 from pathlib import Path
 
 import pandas as pd
+import pytest
+import yaml
 
 from looped_vs_stacked.pilot import (
     choose_steps,
@@ -16,7 +20,14 @@ from looped_vs_stacked.pilot import (
 )
 from looped_vs_stacked.stats import wilson_interval
 
-BENCH_CSV = Path(__file__).parent.parent / "results" / "bench" / "bench_20261231T153335Z_task_b.csv"
+ROOT = Path(__file__).resolve().parents[1]
+BENCH_CSV = ROOT / "results" / "bench" / "bench_20261231T153335Z_task_b.csv"
+PILOT_SUMMARY = ROOT / "results" / "task_b_pilot" / "pilot_summary.json"
+TASK_B_CONFIG = ROOT / "configs" / "task_b.yaml"
+
+_spec = importlib.util.spec_from_file_location("choose_steps", ROOT / "scripts" / "choose_steps.py")
+choose_steps_script = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(choose_steps_script)
 
 SHAPES = [(6, 1), (1, 6), (2, 3), (3, 2), (1, 1), (2, 1), (3, 1)]
 
@@ -110,6 +121,48 @@ def test_stop_gate_threshold_and_monotone() -> None:
             assert gate["accuracy"] == correct / n, f"iteration {i}, {correct}/{n}"
             assert gate["passed"] or not previous, f"iteration {i}, {correct}/{n} not monotone"
             previous = gate["passed"]
+
+
+def write_pilot(root: Path, d_model: int, plateau: int, gate_correct: int) -> None:
+    """Write hand-made Pilot metrics.json files whose curves peak at `plateau`."""
+    curve = [[step, 0.9 if step >= plateau else 0.1] for step in range(200, plateau + 401, 200)]
+    for model in ("6x1", "1x6"):
+        folder = root / model / f"fixed_d{d_model}" / "seed_1000"
+        folder.mkdir(parents=True)
+        record = {
+            "val_curve": curve,
+            "val": {"per_hop": {"1": {"correct": gate_correct, "n": 5000}}},
+        }
+        (folder / "metrics.json").write_text(json.dumps(record), encoding="utf-8")
+
+
+def test_summarize_exit_codes(tmp_path: Path) -> None:
+    """Gate pass gives 0, gate fail gives 1, a d 128 plateau above the cap gives 3."""
+    cap = step_cap(pd.read_csv(BENCH_CSV), 128)
+    passed, failed, wide = tmp_path / "passed", tmp_path / "failed", tmp_path / "wide"
+    write_pilot(passed, 128, 400, 5000)
+    write_pilot(failed, 128, 400, 0)
+    write_pilot(wide, 128, cap + 200, 5000)
+    common = ["--bench-csv", str(BENCH_CSV), "--pilot-root"]
+    assert choose_steps_script.main(["summarize", *common, str(passed)]) == 0
+    summary = json.loads((passed / "pilot_summary.json").read_text(encoding="utf-8"))
+    assert summary["chosen"] == {"d_model": 128, "steps": 600, "cap_binds": False}
+    assert summary["gate"]["passed"]
+    assert choose_steps_script.main(["summarize", *common, str(failed)]) == 1
+    assert choose_steps_script.main(["summarize", *common, str(wide)]) == 3
+    assert not (wide / "pilot_summary.json").exists()
+    assert choose_steps_script.main(["summarize", *common, str(tmp_path / "empty")]) == 1
+
+
+def test_task_b_config_matches_pilot_summary() -> None:
+    """`configs/task_b.yaml` uses the chosen steps and width of the committed Pilot_Summary."""
+    if not PILOT_SUMMARY.exists():
+        pytest.skip("results/task_b_pilot/pilot_summary.json does not exist until the Pilot")
+    if not TASK_B_CONFIG.exists():
+        pytest.skip("configs/task_b.yaml is added with the Task B training loop")
+    chosen = json.loads(PILOT_SUMMARY.read_text(encoding="utf-8"))["chosen"]
+    config = yaml.safe_load(TASK_B_CONFIG.read_text(encoding="utf-8"))
+    assert (config["steps"], config["d_model"]) == (chosen["steps"], chosen["d_model"])
 
 
 def test_step_cap_on_committed_bench() -> None:
