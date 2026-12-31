@@ -1,0 +1,16 @@
+task: task_a
+model: 1x6
+variant: frac30
+d_model: 128
+n_heads: 4
+input_injection: true
+modulus: 113
+train_fraction: 0.3
+lr: 0.001
+weight_decay: 1.0
+grad_clip: 1.0
+max_steps: 30000
+eval_every: 100
+stop_when_grokked: true
+threads: 3
+device: auto

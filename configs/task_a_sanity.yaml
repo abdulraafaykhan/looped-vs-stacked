@@ -1,0 +1,16 @@
+task: task_a
+model: 1x1
+variant: sanity
+d_model: 128
+n_heads: 4
+input_injection: true
+modulus: 113
+train_fraction: 0.3
+lr: 0.001
+weight_decay: 1.0
+grad_clip: 1.0
+max_steps: 2000
+eval_every: 50
+stop_when_grokked: false
+threads: 5
+device: auto
