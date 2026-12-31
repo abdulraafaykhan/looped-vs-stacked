@@ -22,7 +22,9 @@ from looped_vs_stacked.run_config import TaskBRun, load_config
 from looped_vs_stacked.train import (
     TASK_B_LOG_COLUMNS,
     build_task_b_model,
+    in_range_accuracy,
     lr_multiplier,
+    per_hop_accuracies,
     train_task_b,
     validation_steps,
 )
@@ -64,6 +66,7 @@ TASK_B_KEYS = {
     "variant_dir",
     "hparams",
     "val_curve",
+    "val_curve_per_hop",
     "best_step",
     "best_val_fast_accuracy",
     "steps_to_90",
@@ -181,6 +184,23 @@ def test_validation_steps_definition() -> None:
         assert steps == expected, info
 
 
+# Feature: m3-pointer-chasing, Property 17: The per-hop curve agrees with the pooled curve
+def test_per_hop_accuracies_agree_with_pooled_accuracy() -> None:
+    """Validates: Requirements 16.4."""
+    rng = random.Random(17)
+    for i in range(100):
+        n = rng.randint(1, 500)
+        hops = sorted(rng.sample(range(1, 7), rng.randint(1, 6)))
+        counts = {k: (rng.randint(0, n), n) for k in hops}
+        info = f"iteration {i}, n {n}, counts {counts}"
+        accuracies = per_hop_accuracies(counts)
+        assert list(accuracies) == [str(k) for k in hops], info
+        for k in hops:
+            assert accuracies[str(k)] == counts[k][0] / n, info
+        mean = sum(accuracies.values()) / len(accuracies)
+        assert abs(mean - in_range_accuracy(counts)) <= 1e-12, info
+
+
 def test_smoke_run_writes_full_record(tmp_path: Path) -> None:
     """Requirements 1.2, 5.2, 8.5, 8.6, 14.4: a tiny final Run writes every field."""
     start = time.perf_counter()
@@ -204,6 +224,12 @@ def test_smoke_run_writes_full_record(tmp_path: Path) -> None:
     accuracies = [accuracy for _, accuracy in record["val_curve"]]
     first_best = record["val_curve"][accuracies.index(max(accuracies))]
     assert [record["best_step"], record["best_val_fast_accuracy"]] == first_best
+    per_hop_curve = record["val_curve_per_hop"]
+    assert [entry["step"] for entry in per_hop_curve] == [10, 20]
+    for entry, (step, pooled) in zip(per_hop_curve, record["val_curve"], strict=True):
+        assert list(entry["accuracy"]) == [str(k) for k in range(1, 7)], step
+        mean = sum(entry["accuracy"].values()) / len(entry["accuracy"])
+        assert abs(mean - pooled) <= 1e-12, (step, mean, pooled)
     assert record["diverged"] is False and record["diverged_step"] is None
     d = TINY.d_model
     assert record["parameters"]["block"] == 12 * d * d + 2 * d

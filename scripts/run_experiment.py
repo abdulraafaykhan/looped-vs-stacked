@@ -322,6 +322,7 @@ def build_task_b_record(
         "steps_run": result.steps_run,
         "stop_reason": "max_steps" if result.diverged_step is None else "diverged",
         "val_curve": [[step, accuracy] for step, accuracy in result.val_curve],
+        "val_curve_per_hop": result.val_curve_per_hop,
         "best_step": result.best_step,
         "best_val_fast_accuracy": result.best_val_fast_accuracy,
         "steps_to_90": threshold_step(steps, accuracies, STEPS_TO_90_THRESHOLD),

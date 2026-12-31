@@ -563,6 +563,7 @@ with `<logs-dir>` defaulting to `logs`, which is git-ignored. It has one row per
 
 - the in-range mean accuracy (mean over hops 1 to 6), the out-of-range mean accuracy (mean over hops 7 to 12) and the chance level 1/64;
 - the validation curve, the step of the Best_State and its Val_Fast accuracy;
+- the per-hop validation curve `val_curve_per_hop`: at every validation step, the Val_Fast accuracy of each hop count 1 to 6, taken from the same pass as the validation curve. Val_Fast holds the same number of Examples per hop, so the mean of one entry equals the matching validation curve value;
 - steps to 90%: the first validation step at which Val_Fast accuracy is 0.90 or higher, or null if no step reaches 0.90;
 - the diverged flag and the divergence step or null;
 - the number of loss spikes. A step `t > 100` is a spike step when its training loss is more than 3 times the median of the losses at steps `t − 100` to `t − 1`. Consecutive spike steps count as one spike;

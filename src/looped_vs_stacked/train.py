@@ -486,6 +486,21 @@ def in_range_accuracy(counts: dict[int, tuple[int, int]]) -> float:
     return sum(correct for correct, _ in present) / sum(n for _, n in present)
 
 
+def per_hop_accuracies(counts: dict[int, tuple[int, int]]) -> dict[str, float]:
+    """Return `correct / n` for each of the hops 1 to 6 present, keyed by the hop as text.
+
+    Val_Fast holds the same number of Examples for every hop, so the mean of these values
+    equals `in_range_accuracy` of the same counts. See docs/METHODS.md section 18.
+
+    Args:
+        counts: `{k: (correct, n)}` from `eval.evaluate_pointer`.
+
+    Returns:
+        `{str(k): accuracy}` in hop order.
+    """
+    return {str(k): counts[k][0] / counts[k][1] for k in TRAIN_HOPS if k in counts}
+
+
 @dataclass(frozen=True)
 class TaskBResult:
     """What one Task B training run returns. See docs/METHODS.md section 18.
@@ -495,6 +510,8 @@ class TaskBResult:
         diverged_step: Step whose loss was not finite, or None.
         losses: Training loss of every applied step, in order.
         val_curve: `(step, Val_Fast accuracy)` at every validation step reached.
+        val_curve_per_hop: `{"step": step, "accuracy": {"1": a_1, ..., "6": a_6}}` on
+            Val_Fast, one entry per `val_curve` entry.
         best_step: Step of the Best_State; 0 when no validation ran.
         best_val_fast_accuracy: Val_Fast accuracy of the Best_State, or None when no
             validation ran.
@@ -510,6 +527,7 @@ class TaskBResult:
     diverged_step: int | None
     losses: list[float]
     val_curve: list[tuple[int, float]]
+    val_curve_per_hop: list[dict[str, object]]
     best_step: int
     best_val_fast_accuracy: float | None
     val_counts: dict[int, tuple[int, int]]
@@ -586,6 +604,7 @@ def train_task_b(config: TaskBConfig, run: TaskBRun, log_path: Path) -> TaskBRes
     best_step = 0
     losses: list[float] = []
     curve: list[tuple[int, float]] = []
+    per_hop_curve: list[dict[str, object]] = []
     diverged_step = None
     steps_run = 0
     train_seconds = 0.0
@@ -612,11 +631,13 @@ def train_task_b(config: TaskBConfig, run: TaskBRun, log_path: Path) -> TaskBRes
             row: list[object] = [step, losses[-1], grad_norm, lr, n_loops, ""]
             if step in points:
                 start = time.perf_counter()
-                accuracy = in_range_accuracy(
-                    evaluate_pointer(model, fast, l0, config.eval_batch_size)
-                )
+                counts = evaluate_pointer(model, fast, l0, config.eval_batch_size)
+                accuracy = in_range_accuracy(counts)
                 validation_seconds += time.perf_counter() - start
                 curve.append((step, accuracy))
+                # The pooled curve hides which hops are learned; the per-hop entry shows
+                # when hops 2 to 6 rise above guessing (docs/METHODS.md section 19).
+                per_hop_curve.append({"step": step, "accuracy": per_hop_accuracies(counts)})
                 row[-1] = accuracy
                 if best_accuracy is None or accuracy > best_accuracy:
                     best_state = copy.deepcopy(model.state_dict())
@@ -632,6 +653,7 @@ def train_task_b(config: TaskBConfig, run: TaskBRun, log_path: Path) -> TaskBRes
         diverged_step=diverged_step,
         losses=losses,
         val_curve=curve,
+        val_curve_per_hop=per_hop_curve,
         best_step=best_step,
         best_val_fast_accuracy=best_accuracy,
         val_counts=val_counts,
