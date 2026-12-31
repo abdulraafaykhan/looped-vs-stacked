@@ -4,6 +4,9 @@
 accuracy at every evaluation point, writes a per-step CSV log and returns the history and
 timings. `scripts/run_experiment.py` calls it and turns the result into `metrics.json`.
 See docs/METHODS.md section 14.
+
+`build_optimizer`, `clip_and_step` and `TrainLog` hold the parts of the update and the
+per-step log that every task shares.
 """
 
 import csv
@@ -13,7 +16,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import torch
-from torch import Tensor
+from torch import Tensor, nn
 
 from looped_vs_stacked.data import make_task_a_split
 from looped_vs_stacked.eval import EvalResult, answer_loss, evaluate
@@ -143,6 +146,81 @@ def _clock(device: torch.device) -> float:
     return time.perf_counter()
 
 
+def build_optimizer(model: nn.Module, lr: float, weight_decay: float) -> torch.optim.AdamW:
+    """Build AdamW over every parameter of `model` in one group.
+
+    Weight decay applies to every parameter, including norms and embeddings, so every
+    model of the grid is regularized the same way. Task A and Task B both call this. See
+    docs/METHODS.md sections 14 and 18.
+
+    Args:
+        model: The model to optimize.
+        lr: Learning rate (the peak rate when a schedule scales it).
+        weight_decay: Decoupled AdamW weight decay.
+
+    Returns:
+        The optimizer.
+    """
+    return torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=weight_decay)
+
+
+def clip_and_step(
+    model: nn.Module, optimizer: torch.optim.Optimizer, loss: Tensor, grad_clip: float
+) -> float:
+    """Backpropagate `loss`, clip the gradient norm to `grad_clip`, update and clear grads.
+
+    The norm is the L2 norm over all parameter gradients taken together. Task A and
+    Task B both call this. See docs/METHODS.md sections 14 and 18.
+
+    Args:
+        model: The model whose parameters receive the update.
+        optimizer: The optimizer of `model`.
+        loss: A finite scalar loss.
+        grad_clip: Largest gradient norm used for the update.
+
+    Returns:
+        The gradient norm before clipping.
+    """
+    loss.backward()
+    grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
+    optimizer.step()
+    optimizer.zero_grad(set_to_none=True)
+    return grad_norm.item()
+
+
+class TrainLog:
+    """A per-step CSV log that is overwritten on open and flushed after every row.
+
+    Flushing each row means a killed run still leaves every step it finished in the log.
+    Task A and Task B both use it as a context manager. See docs/METHODS.md section 16.
+
+    Args:
+        path: Location of the CSV file; parent directories are created.
+        columns: Header row.
+    """
+
+    def __init__(self, path: Path, columns: tuple[str, ...]) -> None:
+        self._path = Path(path)
+        self._columns = columns
+
+    def __enter__(self) -> "TrainLog":
+        """Create the parent directories, open the file and write the header."""
+        self._path.parent.mkdir(parents=True, exist_ok=True)
+        self._file = self._path.open("w", newline="", encoding="utf-8")
+        self._writer = csv.writer(self._file)
+        self._writer.writerow(self._columns)
+        return self
+
+    def write(self, row: list[object]) -> None:
+        """Append one row and flush it to disk."""
+        self._writer.writerow(row)
+        self._file.flush()
+
+    def __exit__(self, *exc_info: object) -> None:
+        """Close the file; exceptions propagate."""
+        self._file.close()
+
+
 def _train_step(
     model: LoopedTransformer,
     optimizer: torch.optim.Optimizer,
@@ -158,11 +236,7 @@ def _train_step(
     loss = answer_loss(model(tokens), labels)
     if not torch.isfinite(loss):
         return loss.item(), None
-    loss.backward()
-    grad_norm = torch.nn.utils.clip_grad_norm_(model.parameters(), grad_clip)
-    optimizer.step()
-    optimizer.zero_grad(set_to_none=True)
-    return loss.item(), grad_norm.item()
+    return loss.item(), clip_and_step(model, optimizer, loss, grad_clip)
 
 
 def _evaluate_both(
@@ -220,9 +294,7 @@ def train_task_a(
     seed_everything(seed)
     model = build_task_a_model(config).to(device)
     model.train()
-    optimizer = torch.optim.AdamW(
-        model.parameters(), lr=config.lr, weight_decay=config.weight_decay
-    )
+    optimizer = build_optimizer(model, config.lr, config.weight_decay)
     points = set(eval_points(config.max_steps, config.eval_every))
     history: dict[str, list[float]] = {key: [] for key in HISTORY_KEYS}
     n_test = split.test_labels.shape[0]
@@ -239,10 +311,7 @@ def train_task_a(
     steps_run = 0
     stop_reason = "max_steps"
 
-    log_path.parent.mkdir(parents=True, exist_ok=True)
-    with log_path.open("w", newline="", encoding="utf-8") as file:
-        writer = csv.writer(file)
-        writer.writerow(LOG_COLUMNS)
+    with TrainLog(log_path, LOG_COLUMNS) as log:
         run_start = time.perf_counter()
         for step in range(1, config.max_steps + 1):
             start = _clock(device)
@@ -270,8 +339,7 @@ def train_task_a(
                         stop_reason = "grokked"
                 else:
                     stop_reason = "diverged"
-            writer.writerow([*row, time.perf_counter() - run_start])
-            file.flush()
+            log.write([*row, time.perf_counter() - run_start])
             if stop_reason != "max_steps":
                 break
 
