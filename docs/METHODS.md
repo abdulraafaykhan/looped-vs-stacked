@@ -606,6 +606,8 @@ where the maximum is over the two Pilot runs.
 
 **cap_binds.** The flag is true when S equals Step_Cap and `1.5·max(Plateau_Steps)` is above Step_Cap. In that case the runs are shorter than the rule would want, and the report says so.
 
+**Pilot outcome.** The Pilot at `d = 128` set `cap_binds` to true, so S equals Step_Cap(128) and the Task B runs are shorter than the step choice would want; the values are in `results/task_b_pilot/pilot_summary.json`.
+
 **Stop_Gate.** The gate passes when the Wilson 95% lower bound of the `6x1` Pilot run's Best_State accuracy on the full Val_Set at `k = 1` is at least 0.25, which is 16 times the chance level 1/64. The gate uses validation data, not test data. If it fails, at most three fix attempts are made, each limited to code bugs, the learning rate within `{3e-4, 1e-3, 3e-3}` or the warmup length, with no change to the task definitions, the model grid or the metrics. The `6x1` Pilot run is repeated after each attempt. If the gate still fails, the Pipeline is not launched.
 
 **Pilot_Summary.** `results/task_b_pilot/pilot_summary.json` holds Step_Cap, the Plateau_Step of each Pilot run, the chosen S and `d`, `cap_binds`, and the Stop_Gate result with the accuracy and both Wilson bounds. `configs/task_b.yaml` takes its `steps` and `d_model` from this file, and a test checks that the two agree.

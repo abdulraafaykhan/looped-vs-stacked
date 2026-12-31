@@ -1,0 +1,30 @@
+{
+  "bench_csv": "results/bench/bench_20261231T153335Z_task_b.csv",
+  "widths": {
+    "128": {
+      "step_cap": 3000,
+      "pilot_steps": 4600,
+      "plateau_steps": {
+        "6x1": 2400,
+        "1x6": 2200
+      },
+      "width_ok": true
+    }
+  },
+  "chosen": {
+    "d_model": 128,
+    "steps": 3000,
+    "cap_binds": true
+  },
+  "gate": {
+    "model": "6x1",
+    "hop": 1,
+    "correct": 4978,
+    "n": 5000,
+    "passed": true,
+    "accuracy": 0.9956,
+    "wilson_low": 0.9933466185850587,
+    "wilson_high": 0.9970924352470009,
+    "threshold": 0.25
+  }
+}
