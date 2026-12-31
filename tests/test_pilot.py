@@ -177,6 +177,16 @@ def test_pilot_configs_use_the_pilot_length(name: str, d_model: int) -> None:
     assert (config.schedule, config.warmup_steps) == ("warmup_constant", 200), name
 
 
+def test_long_pilot_config_differs_only_in_steps() -> None:
+    """Requirement 16.2: the Diagnostic_Pilot config is the Pilot config with 12,000 steps."""
+    configs = ROOT / "configs"
+    short = yaml.safe_load((configs / "task_b_pilot.yaml").read_text(encoding="utf-8"))
+    long = yaml.safe_load((configs / "task_b_pilot_long.yaml").read_text(encoding="utf-8"))
+    assert long["steps"] == 12_000
+    assert set(long) == set(short)
+    assert {key for key in short if short[key] != long[key]} == {"steps"}
+
+
 def test_step_cap_on_committed_bench() -> None:
     """The committed bench CSV gives a positive multiple of 200 at d 128 and d 64."""
     bench = pd.read_csv(BENCH_CSV)

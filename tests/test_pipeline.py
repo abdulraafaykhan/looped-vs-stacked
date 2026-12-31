@@ -275,6 +275,26 @@ def test_pilot_plan_layout_and_folders(tmp_path: Path) -> None:
         )
 
 
+def test_long_pilot_plan_layout_and_folders(tmp_path: Path) -> None:
+    """Requirements 16.1, 16.3: one default stage, 2 x 2, records under results/pilot_long."""
+    plan = load_plan(PLANS / "task_b_pilot_long.yaml")
+    assert (plan.processes, plan.threads) == (2, 2)
+    assert [s.name for s in select_stages(plan, None, False)] == ["pilot_long"]
+    stage = _stage(plan, "pilot_long")
+    assert stage_layout(plan, stage) == (2, 2)
+    runs = expand_stage(stage, {}, plan.threads)
+    assert [(run.model, run.variant, run.lr, run.seed, run.role) for run in runs] == [
+        ("6x1", "fixed", 0.001, 1000, "pilot"),
+        ("1x6", "fixed", 0.001, 1000, "pilot"),
+    ]
+    root = tmp_path / "results" / "pilot_long"
+    for run in runs:
+        metrics = run.paths(root, tmp_path / "logs").metrics
+        assert metrics == root / "task_b_pilot" / run.model / "fixed_d128" / "seed_1000" / (
+            "metrics.json"
+        )
+
+
 def test_build_command_flags(tmp_path: Path) -> None:
     """Requirement 13.4: every Run gets its thread count; no load flag is passed."""
     plan = _main_plan()

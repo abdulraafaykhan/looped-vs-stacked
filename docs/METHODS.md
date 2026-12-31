@@ -613,6 +613,14 @@ where the maximum is over the two Pilot runs.
 
 **Pilot_Summary.** `results/task_b_pilot/pilot_summary.json` holds Step_Cap, the Plateau_Step of each Pilot run, the chosen S and `d`, `cap_binds`, and the Stop_Gate result with the accuracy and both Wilson bounds. `configs/task_b.yaml` takes its `steps` and `d_model` from this file, and a test checks that the two agree.
 
+**Diagnostic pilot.** In the Pilot both runs learned only `k = 1`. Their full Val_Set accuracies for `k = 2` to 6 stayed close to 1/16, the score of guessing one of the 16 Edge destinations (`val.per_hop` in `results/task_b_pilot/6x1/fixed_d128/seed_1000/metrics.json` and `results/task_b_pilot/1x6/fixed_d128/seed_1000/metrics.json`). The validation curve pools `k = 1` with hops 2 to 6, so its Plateau_Step measured the 1-hop gain and not multi-hop learning. The Diagnostic_Pilot checks whether hops 2 to 6 are learned with more steps before the grid runs. It trains `6x1` and `1x6` with the Pilot settings (`d = 128`, Variant `fixed`, learning rate 1e-3, `warmup_constant`, Tuning_Seed 1000, two processes with two threads each) for 12,000 steps, from `configs/task_b_pilot_long.yaml` and `configs/plans/task_b_pilot_long.yaml`. Each run also records the per-hop validation curve `val_curve_per_hop` (section 18). The Multi_Hop_Mean of one validation step is the mean Val_Fast accuracy over hops 2 to 6. The report gives, per run, the first validation step at which the Multi_Hop_Mean is above 0.25, which is 4 times the 1/16 guessing score, or "never" when no step is. Re-pick rule: with the Plateau_Step of each run computed on its `val_curve` as above,
+
+```
+proposed S = 200·⌈1.5·max(Plateau_Steps) / 200⌉
+```
+
+with no Step_Cap applied. The proposed S and a Step_Cap then go to the user, and only the values the user approves are used. The records are written under `results/pilot_long/task_b_pilot/`, and the summary with the proposed and approved values to `results/pilot_long/pilot_long_summary.json`. Nothing under `results/task_b_pilot/` changes.
+
 ## 20 Tuning protocol and run plan
 
 **Search.** Every configuration gets the same search: one run per learning rate in `{3e-4, 1e-3, 3e-3}` with the Tuning_Seed 1000. Weight decay is fixed at 0.1 and is not searched. The tuning seed is separate from the final seeds, so selection noise does not enter the final runs.

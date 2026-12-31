@@ -1,0 +1,13 @@
+# Diagnostic_Pilot (docs/METHODS.md section 19): 6x1 and 1x6 at d = 128 for 12,000 steps,
+# fixed, learning rate 0.001, Tuning_Seed 1000, 2 processes with 2 threads each.
+processes: 2
+threads: 2
+stages:
+  - name: pilot_long
+    kind: task_b
+    role: pilot
+    config: configs/task_b_pilot_long.yaml
+    models: [6x1, 1x6]
+    variant: fixed
+    lrs: [0.001]
+    seeds: [1000]
