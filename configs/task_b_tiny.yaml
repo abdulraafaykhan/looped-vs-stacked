@@ -1,0 +1,13 @@
+task: task_b
+d_model: 16
+n_heads: 2
+steps: 20
+warmup_steps: 4
+schedule: warmup_cosine
+batch_size: 128
+weight_decay: 0.1
+grad_clip: 1.0
+eval_every: 10
+eval_per_hop: 20
+val_fast_per_hop: 10
+eval_batch_size: 64

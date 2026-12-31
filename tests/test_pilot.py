@@ -18,6 +18,7 @@ from looped_vs_stacked.pilot import (
     stop_gate,
     width_ok,
 )
+from looped_vs_stacked.run_config import load_config
 from looped_vs_stacked.stats import wilson_interval
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -163,6 +164,17 @@ def test_task_b_config_matches_pilot_summary() -> None:
     chosen = json.loads(PILOT_SUMMARY.read_text(encoding="utf-8"))["chosen"]
     config = yaml.safe_load(TASK_B_CONFIG.read_text(encoding="utf-8"))
     assert (config["steps"], config["d_model"]) == (chosen["steps"], chosen["d_model"])
+
+
+@pytest.mark.parametrize(
+    ("name", "d_model"), [("task_b_pilot.yaml", 128), ("task_b_pilot_d64.yaml", 64)]
+)
+def test_pilot_configs_use_the_pilot_length(name: str, d_model: int) -> None:
+    """Validates: Requirement 9.2. Pilot configs run `pilot_steps(step_cap(bench, d))` steps."""
+    config = load_config(ROOT / "configs" / name)
+    expected = pilot_steps(step_cap(pd.read_csv(BENCH_CSV), d_model))
+    assert (config.steps, config.d_model) == (expected, d_model), name
+    assert (config.schedule, config.warmup_steps) == ("warmup_constant", 200), name
 
 
 def test_step_cap_on_committed_bench() -> None:

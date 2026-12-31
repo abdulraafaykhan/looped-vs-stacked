@@ -1,4 +1,4 @@
-"""Load and check the YAML settings of one Task A run.
+"""Load and check the YAML settings of one Task A run or one group of Task B runs.
 
 Each Task A experiment is described by one YAML file in `configs/`. `load_task_a_config`
 reads the file and `parse_task_a_config` checks it: every key is required, unknown keys are
@@ -7,6 +7,11 @@ script `scripts/run_experiment.py` turns any `ValueError` raised here into a com
 error before anything is trained or written. The module is named `run_config` so it is not
 confused with the model settings in `models/config.py`. See docs/METHODS.md sections 14
 and 16.
+
+Task B settings files (`task: task_b`) hold only what every Run of a stage shares and are
+checked by `parse_task_b_config` with the same rules. `load_config` reads a file once and
+picks the parser from its `task` key. `TaskBRun` holds the per-Run values that come from
+the command line. See docs/METHODS.md section 18.
 """
 
 import re
@@ -67,13 +72,13 @@ CONFIG_KEYS: tuple[str, ...] = tuple(field.name for field in fields(TaskAConfig)
 _DEVICES = ("auto", "cpu", "cuda")
 
 
-def _check_keys(raw: object) -> None:
+def _check_keys(raw: object, keys: tuple[str, ...]) -> None:
     if not isinstance(raw, Mapping):
         raise ValueError(f"config must be a mapping of keys to values, got {raw!r}")
-    missing = sorted(set(CONFIG_KEYS) - set(raw), key=str)
+    missing = sorted(set(keys) - set(raw), key=str)
     if missing:
         raise ValueError(f"missing config keys: {missing}")
-    unknown = sorted(set(raw) - set(CONFIG_KEYS), key=str)
+    unknown = sorted(set(raw) - set(keys), key=str)
     if unknown:
         raise ValueError(f"unknown config keys: {unknown}")
 
@@ -122,14 +127,19 @@ def _check_values(config: TaskAConfig) -> None:
     _require(config.eval_every >= 1, "eval_every", "be at least 1", config.eval_every)
     _require(config.threads >= 1, "threads", "be at least 1", config.threads)
     n_layers, n_loops = MODEL_GRID[config.model]
-    model_config = ModelConfig(
-        n_layers=n_layers,
-        n_loops=n_loops,
-        n_classes=config.modulus,
-        d_model=config.d_model,
-        n_heads=config.n_heads,
-        input_injection=config.input_injection,
+    _check_model(
+        ModelConfig(
+            n_layers=n_layers,
+            n_loops=n_loops,
+            n_classes=config.modulus,
+            d_model=config.d_model,
+            n_heads=config.n_heads,
+            input_injection=config.input_injection,
+        )
     )
+
+
+def _check_model(model_config: ModelConfig) -> None:
     # The M1 check gives the model's own messages, for example a d_model that n_heads does
     # not divide; its TypeError becomes a ValueError so the run script catches one type.
     try:
@@ -157,7 +167,7 @@ def parse_task_a_config(raw: Mapping[str, object]) -> TaskAConfig:
         ValueError: On the first missing key, unknown key, wrong type or out-of-range
             value. The message names the key and the value.
     """
-    _check_keys(raw)
+    _check_keys(raw, CONFIG_KEYS)
     values = {
         field.name: _check_type(field.name, raw[field.name], field.type)
         for field in fields(TaskAConfig)
@@ -184,6 +194,165 @@ def load_task_a_config(path: Path) -> TaskAConfig:
         OSError: If the file cannot be read.
         ValueError: If the content is not a valid Task A config.
     """
+    return parse_task_a_config(_read_yaml(path))
+
+
+def _read_yaml(path: Path) -> object:
     with Path(path).open(encoding="utf-8") as file:
-        raw = yaml.safe_load(file)
+        return yaml.safe_load(file)
+
+
+SCHEDULES = ("warmup_cosine", "warmup_constant")
+"""Learning-rate schedules of Task B (docs/METHODS.md section 18)."""
+
+TASK_B_VARIANTS = ("fixed", "random", "noinj")
+"""Task B Variants: loop count fixed, loop count drawn per batch, input injection off."""
+
+ROLES = ("pilot", "tuning", "final")
+"""What a Task B Run is for; only `final` Runs evaluate the Test_Set."""
+
+
+@dataclass(frozen=True)
+class TaskBConfig:
+    """The validated settings shared by every Task B Run of one settings file.
+
+    The model, Variant, learning rate, seed and role are command-line values of
+    `scripts/run_experiment.py`, so one file serves the whole grid. See docs/METHODS.md
+    sections 18 and 19.
+
+    Attributes:
+        task: Always `task_b`.
+        d_model: Model width d.
+        n_heads: Number of attention heads.
+        steps: Number of training steps S.
+        warmup_steps: Steps of linear warmup W, below S.
+        schedule: `warmup_cosine` or `warmup_constant`.
+        batch_size: Examples per training batch.
+        weight_decay: AdamW weight decay, applied to every parameter.
+        grad_clip: Maximum gradient norm before each update.
+        eval_every: Steps between validations on Val_Fast.
+        eval_per_hop: Examples per hop count in the Val_Set and the Test_Set.
+        val_fast_per_hop: Examples per in-range hop count in Val_Fast, at most
+            `eval_per_hop`.
+        eval_batch_size: Examples per forward pass during evaluation.
+    """
+
+    task: str
+    d_model: int
+    n_heads: int
+    steps: int
+    warmup_steps: int
+    schedule: str
+    batch_size: int
+    weight_decay: float
+    grad_clip: float
+    eval_every: int
+    eval_per_hop: int
+    val_fast_per_hop: int
+    eval_batch_size: int
+
+
+TASK_B_KEYS: tuple[str, ...] = tuple(field.name for field in fields(TaskBConfig))
+"""The Task B config keys in the order of the `TaskBConfig` fields."""
+
+
+def _check_task_b_values(config: TaskBConfig) -> None:
+    _require(config.task == "task_b", "task", "be 'task_b'", config.task)
+    _require(config.steps >= 1, "steps", "be at least 1", config.steps)
+    _require(
+        1 <= config.warmup_steps < config.steps,
+        "warmup_steps",
+        f"be at least 1 and below steps ({config.steps})",
+        config.warmup_steps,
+    )
+    _require(
+        config.schedule in SCHEDULES, "schedule", f"be one of {list(SCHEDULES)}", config.schedule
+    )
+    _require(config.batch_size >= 1, "batch_size", "be at least 1", config.batch_size)
+    _require(config.weight_decay >= 0, "weight_decay", "be at least 0", config.weight_decay)
+    _require(config.grad_clip > 0, "grad_clip", "be above 0", config.grad_clip)
+    _require(config.eval_every >= 1, "eval_every", "be at least 1", config.eval_every)
+    _require(config.eval_per_hop >= 1, "eval_per_hop", "be at least 1", config.eval_per_hop)
+    _require(
+        1 <= config.val_fast_per_hop <= config.eval_per_hop,
+        "val_fast_per_hop",
+        f"be between 1 and eval_per_hop ({config.eval_per_hop})",
+        config.val_fast_per_hop,
+    )
+    _require(
+        config.eval_batch_size >= 1, "eval_batch_size", "be at least 1", config.eval_batch_size
+    )
+    _check_model(
+        ModelConfig(
+            n_layers=1, n_loops=1, n_classes=64, d_model=config.d_model, n_heads=config.n_heads
+        )
+    )
+
+
+def parse_task_b_config(raw: Mapping[str, object]) -> TaskBConfig:
+    """Check a mapping of Task B settings and return it as a `TaskBConfig`.
+
+    The checks follow `parse_task_a_config`: exact key set, then types, then ranges,
+    then the M1 `validate_config` on the width and head count. See docs/METHODS.md
+    sections 16 and 18.
+
+    Args:
+        raw: The settings, for example as read from a YAML file.
+
+    Returns:
+        The checked settings.
+
+    Raises:
+        ValueError: On the first missing key, unknown key, wrong type or out-of-range
+            value. The message names the key and the value.
+    """
+    _check_keys(raw, TASK_B_KEYS)
+    values = {
+        field.name: _check_type(field.name, raw[field.name], field.type)
+        for field in fields(TaskBConfig)
+    }
+    config = TaskBConfig(**values)
+    _check_task_b_values(config)
+    return config
+
+
+def load_config(path: Path) -> TaskAConfig | TaskBConfig:
+    """Read a YAML file once and check it as Task B if `task` is `task_b`, else as Task A.
+
+    See docs/METHODS.md section 16.
+
+    Args:
+        path: Path of the YAML file.
+
+    Returns:
+        The checked settings of the task the file names.
+
+    Raises:
+        OSError: If the file cannot be read.
+        ValueError: If the content is not a valid config of that task.
+    """
+    raw = _read_yaml(path)
+    if isinstance(raw, Mapping) and raw.get("task") == "task_b":
+        return parse_task_b_config(raw)
     return parse_task_a_config(raw)
+
+
+@dataclass(frozen=True)
+class TaskBRun:
+    """Which Task B Run to train: the command-line part of its settings.
+
+    See docs/METHODS.md sections 18 and 20.
+
+    Attributes:
+        model: A key of `MODEL_GRID`.
+        variant: One of `TASK_B_VARIANTS`.
+        lr: Peak AdamW learning rate.
+        seed: Run seed for initialization, the Train_Stream and the loop generator.
+        role: One of `ROLES`.
+    """
+
+    model: str
+    variant: str
+    lr: float
+    seed: int
+    role: str

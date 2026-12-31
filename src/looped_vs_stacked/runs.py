@@ -5,6 +5,9 @@
 `environment_info` records the code version and library versions, and `ActivityMonitor`
 records whether another run was active at the same time, which would slow the wall-clock
 timings. `scripts/run_experiment.py` uses all four. See docs/METHODS.md section 16.
+
+`task_b_folder` gives the folder names of a Task B Run, whose results folder and variant
+folder depend on its role (docs/METHODS.md section 20).
 """
 
 import json
@@ -16,11 +19,10 @@ import time
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Protocol
 
 import numpy as np
 import torch
-
-from looped_vs_stacked.run_config import TaskAConfig
 
 
 @dataclass(frozen=True)
@@ -40,7 +42,78 @@ class RunPaths:
     run_name: str
 
 
-def run_paths(results_dir: Path, logs_dir: Path, config: TaskAConfig, seed: int) -> RunPaths:
+class RunFolder(Protocol):
+    """Anything that names the three folders above `seed_<n>`.
+
+    A `TaskAConfig` names them directly; a Task B Run gets a `TaskBFolder` from
+    `task_b_folder`. See docs/METHODS.md section 16.
+    """
+
+    @property
+    def task(self) -> str:
+        """First folder below the results root."""
+
+    @property
+    def model(self) -> str:
+        """Second folder, the model name."""
+
+    @property
+    def variant(self) -> str:
+        """Third folder."""
+
+
+@dataclass(frozen=True)
+class TaskBFolder:
+    """The folder names of one Task B Run. See docs/METHODS.md section 20.
+
+    Attributes:
+        task: `task_b_pilot`, `task_b_tuning` or `task_b`.
+        model: The model name.
+        variant: `fixed_d<d>` for the Pilot, `<variant>_lr<lr>` for tuning, `<variant>`
+            for final Runs.
+    """
+
+    task: str
+    model: str
+    variant: str
+
+
+TASK_B_DIRS = {"pilot": "task_b_pilot", "tuning": "task_b_tuning", "final": "task_b"}
+"""Results folder of each Task B role; keeping them apart stops tables built from
+`results/task_b/` from picking up a pilot or tuning Run (docs/METHODS.md section 20)."""
+
+
+def task_b_folder(role: str, model: str, variant: str, lr: float, d_model: int) -> TaskBFolder:
+    """Return the folder names of a Task B Run, for `run_paths`.
+
+    The Pilot runs one learning rate at two widths, so its variant folder names the width,
+    for example `fixed_d128`. Tuning runs three learning rates of one Variant, so its
+    folder names the rate in `.0e` format, for example `fixed_lr1e-03`. Final Runs use
+    the Variant alone. See docs/METHODS.md section 20.
+
+    Args:
+        role: `pilot`, `tuning` or `final`.
+        model: The model name.
+        variant: `fixed`, `random` or `noinj`.
+        lr: Peak learning rate.
+        d_model: Model width.
+
+    Returns:
+        The three folder names.
+
+    Raises:
+        KeyError: If `role` is not one of the three roles.
+    """
+    if role == "pilot":
+        variant_dir = f"{variant}_d{d_model}"
+    elif role == "tuning":
+        variant_dir = f"{variant}_lr{lr:.0e}"
+    else:
+        variant_dir = variant
+    return TaskBFolder(task=TASK_B_DIRS[role], model=model, variant=variant_dir)
+
+
+def run_paths(results_dir: Path, logs_dir: Path, config: RunFolder, seed: int) -> RunPaths:
     """Return the file locations of the run of `config` with `seed`.
 
     See docs/METHODS.md section 16.
@@ -48,7 +121,8 @@ def run_paths(results_dir: Path, logs_dir: Path, config: TaskAConfig, seed: int)
     Args:
         results_dir: Root of the committed results, usually `results`.
         logs_dir: Root of the git-ignored logs, usually `logs`.
-        config: The run settings; `task`, `model` and `variant` name the directories.
+        config: A `TaskAConfig` or a `TaskBFolder`; `task`, `model` and `variant` name
+            the directories.
         seed: The run seed.
 
     Returns:
