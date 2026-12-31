@@ -2,8 +2,9 @@
 
 The model in `models/transformer.py` takes its embedder as a constructor argument, so each
 task can bring its own. `TokenEmbedder` is the stand-in used in M1: the model tests, the
-FLOP counter in `flops.py` and `scripts/bench_speed.py` build models with it. The Task A
-and Task B embedders arrive in M2 and M3. See docs/METHODS.md section 5.
+FLOP counter in `flops.py` and `scripts/bench_speed.py` build models with it. Task A uses
+`TokenEmbedder` with `vocab_size = p + 1 = 114`; the Task B embedder arrives in M3. See
+docs/METHODS.md section 5.
 """
 
 from torch import Tensor, nn
