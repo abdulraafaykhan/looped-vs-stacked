@@ -176,11 +176,17 @@ total       = vocab_size·d + k·(12·d² + 2·d) + d + d·V
 
 In the total, `vocab_size·d` is the stand-in embedder table, `d` is the Final_Norm weight and `d·V` is the output head. Each parameter tensor is counted once, however many loops reuse it. RoPE frequencies are a buffer, not parameters, and are not counted. Neither count depends on `n_loops`, `input_injection` or the loop count passed at call time.
 
-The block-only count is the headline parameter number. The total depends on the stand-in embedder. It will be recomputed in M3, when the Task B embedder exists.
+The block-only count is the headline parameter number, because the total depends on the embedder. Task B models use the Pointer_Embedder (section 17), whose tables `E_src`, `E_dst` and `E_hop` hold `(64 + 64 + 12)·d = 140·d` parameters, and an output head with V = 64. Their total is:
+
+```
+total (Task B) = 140·d + k·(12·d² + 2·d) + d + 64·d
+```
+
+`count_parameters` computes the total from the model itself; the per-model values are read from the code and the run records, not typed here.
 
 Worked example at d = 128 with the stand-in embedder in the Task B shape (`vocab_size = 64`, V = 64), computed from the formulas above. One layer has `12·128² + 2·128 = 196,864` parameters.
 
-| Models | k | Block-only | Total (stand-in embedder, recomputed in M3) |
+| Models | k | Block-only | Total (stand-in embedder) |
 |---|---|---|---|
 | `(1⊗1)`, `(1⊗6)` | 1 | 196,864 | 213,376 |
 | `(2⊗1)`, `(2⊗3)` | 2 | 393,728 | 410,240 |
