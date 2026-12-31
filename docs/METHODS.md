@@ -261,6 +261,8 @@ Per layer application, each of these grows with `T·d` (softmax with `T²·h`), 
 
 The two attention products run inside the scaled dot-product attention call. They are counted only if the attention kernel PyTorch dispatches to has a registered formula. The test therefore accepts exactly two counted values for each model: the formula value, or the formula value minus `k·L·4·T²·d`, the Attention_Score_Term of all `k·L` layer applications. It requires every checked model to match the same one of the two, with integer equality and no tolerance.
 
+**Observed case.** The first case occurred. In the committed Task B benchmark, `results/bench/bench_20261231T153335Z_task_b.csv`, the counted value equals the formula value in every row. The counter therefore does not leave out the Attention_Score_Term. The PyTorch version pinned in `uv.lock` is 2.16.0+cpu. On CPU, scaled dot-product attention dispatches to `aten._scaled_dot_product_flash_attention_for_cpu`, which has a registered formula in the counter. That formula counts `Q·Kᵀ` and `weights·V` over the full `T × T` matrix and ignores the causal flag. This matches convention 2 of the analytic formula (section 8).
+
 ## 10 Random loop count range
 
 A model built with `n_loops = L0` and trained with random loop counts draws its loop count from the Loop_Range:
