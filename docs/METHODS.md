@@ -648,3 +648,110 @@ Stages 1 to 4 hold 21 + 35 + 5 + 3 + 5 = 69 Task B runs, and the optional stage 
 **Single-seed Task A curves.** Task A seed-0 curves are single-seed. They must not be used for comparative claims between models until seeds 1 to 4 have run.
 
 **Results folders.** Pilot runs go to `results/task_b_pilot/`, with variant folder `fixed_d<d>`. Tuning runs go to `results/task_b_tuning/`, with variant folder `<variant>_lr<lr>`, for example `fixed_lr1e-03`. Final and variant runs go to `results/task_b/`. Keeping the three apart means tables built from `results/task_b/` cannot include a pilot or tuning run by mistake.
+
+## 21 Main grid aggregation and verdict rules
+
+These rules were written and committed before the aggregator ran on any final Run of the main grid. They fix how the RQ1 and RQ4 tables, Figures 3 and 6, and the H1 and H5 verdicts are computed, so that the verdicts cannot be fitted to the results. The code is `src/looped_vs_stacked/aggregate.py` with `scripts/aggregate_results.py`, then `scripts/make_tables.py` and `scripts/make_figures.py`.
+
+**Expected Runs.** The main grid is the `final_grid` stage of `configs/plans/main.yaml`, read through `pipeline.load_plan`: the seven models of section 2, Variant `fixed`, seeds 0 to 4. That gives 35 Expected_Runs. The aggregator holds no second list of models or seeds. A stage that is missing, has more than one group or has a role other than `final` stops the aggregation.
+
+**Source records.** The record of an Expected_Run is
+
+```
+results/task_b/<model>/fixed/seed_<n>/metrics.json
+```
+
+with the folder from `runs.task_b_folder` with role `final`. An Expected_Run without this file is a Missing_Run. A record under `results/task_b/*/fixed/seed_*/` that is not an Expected_Run is printed as an extra Run and left out of every aggregate. The `random` and `noinj` folders of later stages are not read.
+
+**Record checks.** The aggregator exits with code 1 and a message naming the file and the field when a record:
+
+- is not valid JSON or lacks a field the aggregator reads;
+- has a role other than `final`;
+- has `hparams.input_injection` false for Variant `fixed`;
+- has `test.per_hop` keys other than `"1"` to `"12"`;
+- has a stored `test.in_range_mean` or `test.out_of_range_mean` that differs by more than 1e-12 from the value recomputed below.
+
+Across the main grid, `hparams.steps`, `hparams.d_model`, `hparams.batch_size`, `hparams.warmup_steps`, `hparams.schedule` and `config.eval_per_hop` must agree. This guards against Runs from before and after a change of the step count. A mismatch exits with code 1, naming the field and each value with its files. Within one model, `parameters.block`, `parameters.total` and `flops.forward_per_example` must agree, or the aggregator exits naming the model and the field. The learning rate is recorded per Run and not checked, because each model has its own selected rate (section 20).
+
+**Reported split.** Every RQ1 and RQ4 accuracy is test-set accuracy, read from `test.per_hop`. The learning rate and the Best_State were chosen on validation data (sections 18 and 20), and each final Run evaluates the Test_Set once. The validation accuracy per hop is kept as a column of the per-hop file and enters no table, figure or check.
+
+**Accuracy of one Run.** With `correct_k` and `n_k` the test counts at hop count k:
+
+```
+acc_k                 = correct_k / n_k                      for k = 1..12
+In_Range_Accuracy     = (1/6) · Σ_{k=1..6}  acc_k
+Out_Of_Range_Accuracy = (1/6) · Σ_{k=7..12} acc_k
+Gap                   = In_Range_Accuracy − Out_Of_Range_Accuracy
+```
+
+Each hop count has equal weight. The Test_Set holds 5,000 Examples per hop count (section 17), so the equal-weight mean equals the accuracy pooled over the six hop counts. Hops 7 to 12 use `E_hop` rows that receive no gradient in training (section 17), which limits what Out_Of_Range_Accuracy shows about extrapolation.
+
+**Across seeds.** For each model, the Seed_Interval is the mean and T_Interval of section 15 (`stats.mean_t_interval`) over the present seeds. It is computed for In_Range_Accuracy, Out_Of_Range_Accuracy, Gap and `acc_k` at each k from 1 to 12. The interval of the Gap comes from the per-seed Gap values, not from the two range intervals. The number of seeds and the seed list are written next to each interval. With one present seed the mean is written and both bounds are left empty, because the T_Interval needs at least 2 values. Every per-seed value is also written on its own row, so tables and figures can show each seed.
+
+**Paired differences.** For each Paired_Pair `(a, b)` the aggregator computes the Paired_Difference of section 15 (`stats.paired_difference`), `d_i = a_i − b_i`, over the Shared_Seeds: the seeds with a record for both models, in ascending order. It does so for In_Range_Accuracy and for Out_Of_Range_Accuracy, and writes the number of Shared_Seeds and their list. With one Shared_Seed the single difference is written with empty bounds. A pair with no Shared_Seed gets no row.
+
+| a | b | Baseline type (section 2) |
+|---|---|---|
+| `1x6` | `6x1` | iso-FLOP |
+| `1x6` | `1x1` | iso-param |
+| `2x3` | `6x1` | iso-FLOP |
+| `3x2` | `6x1` | iso-FLOP |
+| `2x3` | `2x1` | iso-param |
+| `3x2` | `3x1` | iso-param |
+
+**Steps to 90%.** Steps_To_90 is the `steps_to_90` field of a record: the first validation step at which the Val_Fast in-range accuracy is 0.90 or higher, or null (section 18). Per model the aggregator writes the median Steps_To_90 over the present seeds whose value is not null, the number of those seeds, and the fraction of present seeds whose value is null. As with the Grokking_Delay (section 15), the median covers only the seeds that reached the threshold, and the count beside it shows how many did. The median of an even count can be a half step. When no seed reached 0.90 the median is empty. Per model the aggregator also writes the number of present seeds with `diverged` true and the sum of `loss_spikes` (section 18).
+
+**Compute to reach 90%.** For one record with forward FLOPs per example F (`flops.forward_per_example`), batch size B (`hparams.batch_size`) and a Steps_To_90 that is not null:
+
+```
+Train_FLOPs_To_90 = 3 · F · B · Steps_To_90
+```
+
+The factor 3 is the convention of `train_flops_estimate` (section 14): the backward pass counts as twice the forward pass. The value leaves out validation passes, the optimizer update and the operations of section 9. Per model the median is taken over the seeds whose Steps_To_90 is not null, and is empty when there are none.
+
+**Cost.** The headline parameter number is the block-only count `parameters.block` (section 7), with `parameters.total` beside it. The primary compute measure is the analytic `flops.forward_per_example` at T = 17 (section 8). The aggregator writes the ratio of each model's block-only count and of its forward FLOPs to those of `6x1`, left empty when no `6x1` record is present. It also writes the Seed_Interval of `wall_clock.train_seconds` and of `wall_clock.inference_seconds_per_1000`, with the number of present seeds whose `wall_clock.under_load` is true.
+
+Under-load caveat: the Pipeline runs 5 processes with 1 thread each (section 20), so every final Run overlaps other Runs and `under_load` is expected to be true for most or all of them. Their timings are slowed by an unknown amount (section 16). Wall-clock values can be compared between models only because every model ran in the same layout. They are not comparable with the benchmark or with other machines, and they enter no hypothesis check.
+
+**Partial results.** The aggregator can run while the grid is still running. The Coverage file lists every Expected_Run as `present` or `missing`. Every aggregate is computed from the present records only. No value is estimated, filled in or carried over for a Missing_Run, and outside the Coverage no file holds a row for one. A model with no present record has no row in the summary, paired or cost files. The script prints `Runs present: n of 35` and each Missing_Run as `missing: <model> seed <n>`, and exits with code 0. With no record present, the Coverage lists every Run as missing and the other files hold only their header rows. Each markdown table file starts with the coverage line, and each figure title names the number of present Runs.
+
+**H1 rule.** H1 (section 1) has two parts. Both use the paired In_Range_Accuracy difference with its 95% interval `[low, high]`.
+
+- H1a, close to `(6⊗1)`: the difference `1x6 − 6x1`. `pass` when `low ≥ −0.05`, `fail` when `high < −0.05`, `unclear` otherwise. The margin 0.05 (5 accuracy points) was fixed here, before any final result. The check is one-sided: it asks whether `(1⊗6)` falls more than 0.05 below `(6⊗1)`, so a `(1⊗6)` above `(6⊗1)` passes.
+- H1b, clearly above `(1⊗1)`: the difference `1x6 − 1x1`. `pass` when `low > 0`, `fail` when `high ≤ 0`, `unclear` otherwise. "Clearly above" means the interval excludes 0.
+
+A check whose bounds are empty, because fewer than 2 Shared_Seeds exist, is `unclear`.
+
+**H5 rule.** H5 (section 1) has a compute part and a parameter part.
+
+- H5a, not cheaper in compute: for each of `1x6`, `2x3` and `3x2`, the ratio of its forward FLOPs per example to that of `6x1`. `pass` when every ratio is at least 0.95, `fail` otherwise. The analytic count depends only on `k·L` (section 8), so this check confirms that the recorded FLOPs follow the formula. It does not measure a new effect.
+- H5b, the advantage is parameters: `pass` when the block-only count of `1x6` is below that of `6x1` and H1a is `pass`; `fail` when H1a is `fail`; `unclear` otherwise. A parameter saving counts as an advantage only if `(1⊗6)` is also close to `(6⊗1)` in accuracy.
+
+The paired difference of `wall_clock.train_seconds` for `1x6 − 6x1`, with its interval, is written to the hypothesis file as a `reported` value. It enters no check, because the timings are taken under load.
+
+**Verdicts.** H1 is combined from H1a and H1b, and H5 from H5a and H5b:
+
+| Checks | Verdict |
+|---|---|
+| both `pass` | `supported` |
+| at least one `fail` | `not supported` |
+| any other combination | `inconclusive` |
+| at least one Missing_Run in the Coverage | `pending` |
+
+The `pending` rule takes precedence: while any Run is missing, each check that can be computed from the present Runs is written, and both verdicts are `pending`. A verdict other than `pending` replaces only the `Verdict:` line of that hypothesis in section 1, with the check values copied from the hypothesis file and its file name. The hypothesis text stays unchanged.
+
+**Output files.** The aggregator writes these files to `results/aggregated/`:
+
+| File | One row per |
+|---|---|
+| `task_b_main_per_hop.csv` | Run and hop count |
+| `task_b_main_per_seed.csv` | Run |
+| `task_b_main_summary.csv` | model, metric and hop count |
+| `task_b_main_paired.csv` | Paired_Pair and metric |
+| `task_b_main_cost.csv` | model |
+| `task_b_main_coverage.csv` | Expected_Run |
+| `task_b_main_hypotheses.csv` | check or verdict |
+
+The per-hop, per-seed, summary, paired and cost files hold a `chance` column with the chance level 1/64. Each file is written to a temporary file in the same folder and moved into place with `os.replace`, so a failed write leaves the earlier file unchanged. Two runs on the same records give byte-identical files.
+
+`scripts/make_tables.py` reads only `results/aggregated/` and writes `docs/tables/rq1_accuracy.md` and `docs/tables/rq4_cost.md`. Each numeric cell is the formatted value of one CSV cell, with no arithmetic in the table script; ratios, medians and counts come from the aggregator. Every table ends with a `chance (1/64)` row. `scripts/make_figures.py` reads the same folder and writes Figure 3 to `docs/figures/task_b_accuracy_by_hop.png` and Figure 6 to `docs/figures/task_b_accuracy_vs_cost.png`.
