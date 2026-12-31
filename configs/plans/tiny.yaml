@@ -1,0 +1,22 @@
+# Three tiny Task B Runs for the pipeline tests and the kill-and-restart check:
+# two tuning Runs, then one final Run at the selected learning rate.
+processes: 2
+threads: 1
+stages:
+  - name: tiny_tune
+    kind: task_b
+    role: tuning
+    config: configs/task_b_tiny.yaml
+    models: [1x1]
+    variant: fixed
+    lrs: [0.001, 0.003]
+    seeds: [1000]
+    selects: true
+  - name: tiny_final
+    kind: task_b
+    role: final
+    config: configs/task_b_tiny.yaml
+    models: [1x1]
+    variant: fixed
+    lr_from: fixed
+    seeds: [0]

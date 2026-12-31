@@ -620,17 +620,20 @@ where the maximum is over the two Pilot runs.
 
 **Final seeds.** Final runs use seeds 0, 1, 2, 3 and 4. Every model receives the same seed values, so runs with equal seeds see the same Train_Stream and paired differences are possible (section 15).
 
-**Stage order.** The Pipeline runs its stages one after another. Runs inside a stage run in parallel, 5 processes with 1 thread each.
+**Stage order.** The Pipeline (`scripts/run_pipeline.py` with `configs/plans/main.yaml`) runs its stages one after another. Runs inside a Task B stage run in parallel, 5 processes with 1 thread each. The Task A stages run one process at a time, with the thread count of each config: 2 for `1x1` and 3 for `1x6`, so at most 3 threads.
 
-| Stage | Runs | Task B runs |
+| Stage | Runs | Runs in stage |
 |---|---|---|
-| 1 Task B tuning | 7 models × 3 learning rates, `fixed`, seed 1000 | 21 |
-| 2 Task B final seeds | 7 models × 5 seeds, `fixed` | 35 |
-| 3 Task A | the Task A configs of M2 | 0 |
-| 4a Variants | `1x6 random` × 5 seeds; `1x6 noinj` tuning × 3 learning rates | 5 + 3 |
-| 4b Variants | `1x6 noinj` × 5 seeds | 5 |
-| 5 Optional | `2x3 random` and `3x2 random` × 5 seeds, only with `--include-optional` | 10 |
+| 1 `tune_grid` | 7 models × 3 learning rates, `fixed`, seed 1000 | 21 |
+| 2 `final_grid` | 7 models × 5 seeds, `fixed`, selected rates | 35 |
+| 3 `variants_a` | `1x6 random` × 5 seeds at the `1x6 fixed` rate; `1x6 noinj` tuning × 3 learning rates | 5 + 3 |
+| 4 `variants_b` | `1x6 noinj` × 5 seeds | 5 |
+| 5 `optional_random` | `2x3 random` and `3x2 random` × 5 seeds, only with `--include-optional` | 10 |
+| 6 `task_a` | the 4 Task A configs of section 14 (`1x1` and `1x6`, f = 0.3 and 0.5) × seed 0 | 4 |
+| 7 `task_a_more_seeds` | the same 4 configs × seeds 1 to 4, only when named in `--stages` | 16 |
 
-Stages 1 to 4b hold 21 + 35 + 5 + 3 + 5 = 69 Task B runs, and the optional stage adds 10. A run counts as finished when its `metrics.json` exists. A restarted Pipeline skips finished runs and reruns the others from step 0. If a run fails, the other runs of its stage finish and the Pipeline stops before the next stage.
+Stages 1 to 4 hold 21 + 35 + 5 + 3 + 5 = 69 Task B runs, and the optional stage adds 10. The Task A stages come after every Task B stage, so Task A never delays Task B. The default launch runs stages 1 to 4 and 6; `task_a_more_seeds` is marked not to run by default and runs only when named, so that a later launch can complete five Task A seeds. A run counts as finished when its `metrics.json` exists. A restarted Pipeline skips finished runs and reruns the others from step 0. If a run fails, the other runs of its stage finish and the Pipeline stops before the next stage.
+
+**Single-seed Task A curves.** Task A seed-0 curves are single-seed. They must not be used for comparative claims between models until seeds 1 to 4 have run.
 
 **Results folders.** Pilot runs go to `results/task_b_pilot/`, with variant folder `fixed_d<d>`. Tuning runs go to `results/task_b_tuning/`, with variant folder `<variant>_lr<lr>`, for example `fixed_lr1e-03`. Final and variant runs go to `results/task_b/`. Keeping the three apart means tables built from `results/task_b/` cannot include a pilot or tuning run by mistake.

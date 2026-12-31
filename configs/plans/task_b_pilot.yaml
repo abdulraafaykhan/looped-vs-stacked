@@ -1,0 +1,23 @@
+# Task B Pilot plan (docs/METHODS.md section 19): 6x1 and 1x6, fixed, learning rate
+# 0.001, Tuning_Seed 1000, 2 processes with 2 threads each.
+# pilot_d64 runs only when named in --stages, after choose_steps.py summarize exits 3.
+processes: 2
+threads: 2
+stages:
+  - name: pilot_d128
+    kind: task_b
+    role: pilot
+    config: configs/task_b_pilot.yaml
+    models: [6x1, 1x6]
+    variant: fixed
+    lrs: [0.001]
+    seeds: [1000]
+  - name: pilot_d64
+    run_by_default: false
+    kind: task_b
+    role: pilot
+    config: configs/task_b_pilot_d64.yaml
+    models: [6x1, 1x6]
+    variant: fixed
+    lrs: [0.001]
+    seeds: [1000]

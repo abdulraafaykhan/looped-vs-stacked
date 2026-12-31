@@ -1,0 +1,77 @@
+# Main Task B and Task A plan, run by scripts/run_pipeline.py (docs/METHODS.md section 20).
+# Task B stages run 5 processes with 1 thread each. The Task A stages run one process at
+# a time with the thread count of each config (2 for 1x1, 3 for 1x6), so at most 3 threads.
+# task_a_more_seeds is not run by default; name it in --stages.
+processes: 5
+threads: 1
+stages:
+  - name: tune_grid
+    kind: task_b
+    role: tuning
+    config: configs/task_b.yaml
+    models: [6x1, 1x6, 2x3, 3x2, 1x1, 2x1, 3x1]
+    variant: fixed
+    lrs: [0.0003, 0.001, 0.003]
+    seeds: [1000]
+    selects: true
+  - name: final_grid
+    kind: task_b
+    role: final
+    config: configs/task_b.yaml
+    models: [6x1, 1x6, 2x3, 3x2, 1x1, 2x1, 3x1]
+    variant: fixed
+    lr_from: fixed
+    seeds: [0, 1, 2, 3, 4]
+  - name: variants_a
+    selects: true
+    groups:
+      - kind: task_b
+        role: final
+        config: configs/task_b.yaml
+        models: [1x6]
+        variant: random
+        lr_from: fixed
+        seeds: [0, 1, 2, 3, 4]
+      - kind: task_b
+        role: tuning
+        config: configs/task_b.yaml
+        models: [1x6]
+        variant: noinj
+        lrs: [0.0003, 0.001, 0.003]
+        seeds: [1000]
+  - name: variants_b
+    kind: task_b
+    role: final
+    config: configs/task_b.yaml
+    models: [1x6]
+    variant: noinj
+    lr_from: noinj
+    seeds: [0, 1, 2, 3, 4]
+  - name: optional_random
+    optional: true
+    kind: task_b
+    role: final
+    config: configs/task_b.yaml
+    models: [2x3, 3x2]
+    variant: random
+    lr_from: fixed
+    seeds: [0, 1, 2, 3, 4]
+  - name: task_a
+    processes: 1
+    kind: task_a
+    configs:
+      - configs/task_a_1x1.yaml
+      - configs/task_a_1x6.yaml
+      - configs/task_a_1x1_frac50.yaml
+      - configs/task_a_1x6_frac50.yaml
+    seeds: [0]
+  - name: task_a_more_seeds
+    run_by_default: false
+    processes: 1
+    kind: task_a
+    configs:
+      - configs/task_a_1x1.yaml
+      - configs/task_a_1x6.yaml
+      - configs/task_a_1x1_frac50.yaml
+      - configs/task_a_1x6_frac50.yaml
+    seeds: [1, 2, 3, 4]
