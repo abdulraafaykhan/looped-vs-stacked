@@ -1,0 +1,48 @@
+[project]
+name = "looped-vs-stacked"
+version = "0.1.0"
+description = "Controlled comparison of looped and stacked transformers on small algorithmic tasks"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+authors = [
+    { name = "abdulraafaykhan", email = "khanraafay50@gmail.com" }
+]
+requires-python = ">=3.12"
+dependencies = [
+    "matplotlib>=3.11.2",
+    "numpy>=2.6.0",
+    "pandas>=3.1.2",
+    "pyyaml>=6.0.5",
+    "scipy>=1.18.1",
+    "torch>=2.16.0",
+    "tqdm>=4.70.2",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.1,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests", "scripts"]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "ruff>=0.17.8",
+]
+
+[tool.uv.sources]
+torch = { index = "pytorch-cpu" }
