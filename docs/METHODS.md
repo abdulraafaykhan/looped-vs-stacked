@@ -305,3 +305,204 @@ Bitwise repeatability is tested on CPU only. Some GPU operations are not determi
 [3] Biao Zhang, Rico Sennrich. "Root Mean Square Layer Normalization". NeurIPS 2019. arXiv:1910.07467.
 
 [4] Ying Fan, Yilun Du, Kannan Ramchandran, Kangwook Lee. "Looped Transformers for Length Generalization". ICLR 2025. arXiv:2409.15647.
+
+[5] Alethea Power, Yuri Burda, Harri Edwards, Igor Babuschkin, Vedant Misra. "Grokking: Generalization Beyond Overfitting on Small Algorithmic Datasets". arXiv:2201.02177.
+
+[6] Neel Nanda, Lawrence Chan, Tom Lieberum, Jess Smith, Jacob Steinhardt. "Progress measures for grokking via mechanistic interpretability". arXiv:2301.05217.
+
+[7] Ilya Loshchilov, Frank Hutter. "Decoupled Weight Decay Regularization". ICLR 2019. arXiv:1711.05101.
+
+## 13 Task A: modular addition data
+
+Task A asks for `(a + b) mod p` with `p = 113`. Power et al. [5] reported grokking on small algorithmic tasks that include modular addition, and Nanda et al. [6] studied it on addition modulo 113.
+
+**Tokens.** Each example is the three tokens `[a, b, =]`, with `a` and `b` in `0 .. p-1`. The `=` sign is the Equals_Token with id `p` (113). The vocabulary therefore holds `p + 1 = 114` ids. The input goes through the stand-in token embedder of section 5 with `vocab_size = 114`.
+
+**Answer.** The prediction is read at the last position (index 2), the answer position, where the Equals_Token sits. The output head has `V = p = 113` classes, one per residue. The Equals_Token is never a target.
+
+**Dataset.** The dataset holds all `N = p² = 12,769` pairs, each once. Row i holds
+
+```
+a = i // p,   b = i % p,   label = (a + b) mod p
+```
+
+A modulus that is not an integer, is a bool, or is below 2 is rejected.
+
+**Split.** With train fraction f, the train set holds
+
+```
+n_train = round(f · p²)
+```
+
+pairs, with Python `round` (half to even). A `torch.Generator` seeded with the run seed draws a random permutation of `0 .. p²-1`. The first `n_train` entries are the train indices and the rest are the test indices. Both index sets are sorted ascending; their order has no effect, because every training step uses the whole train set (section 14). The fraction must lie strictly between 0 and 1, and `n_train` must be neither 0 nor `p²`.
+
+| f | n_train | n_test |
+|---|---|---|
+| 0.3 | 3,831 | 8,938 |
+| 0.5 | 6,384 | 6,385 |
+
+At f = 0.5, `0.5 · 12,769 = 6,384.5`, which rounds to the even value 6,384.
+
+**Why the split depends on the seed.** The split seed is the run seed. Every model trained with seed n sees the same split, so a comparison of two models at the same seed is paired (section 15). Different seeds give different splits, so the spread over seeds includes which pairs are in the train set, not only the initial weights. The split uses its own generator, so it does not read or change the global PyTorch generator (section 11).
+
+## 14 Task A training protocol
+
+**Model.** `(n_layers, n_loops)` come from the model grid (section 2). The model has the token embedder of section 13, `V = p`, causal attention, and `d_model`, `n_heads` and `input_injection` from the run config. `seed_everything(seed)` (section 11) runs after the split is made and before the model is built.
+
+**Training step.** Every step is one full-batch update on all `n_train` train examples:
+
+1. Forward pass on all train examples.
+2. Loss: the mean cross-entropy between the logits at the answer position and the labels. Positions 0 and 1 hold the inputs `a` and `b` and have nothing to predict, so they do not enter the loss. The head still computes logits at all three positions, as counted in section 8.
+3. Backward pass.
+4. Clip the global gradient norm to `grad_clip = 1.0`. The logged `grad_norm` is the norm before clipping.
+5. One AdamW update.
+
+**Optimizer.** `torch.optim.AdamW` (Loshchilov and Hutter [7]) with the PyTorch default betas `(0.9, 0.999)` and eps `1e-8`. There is one parameter group, so weight decay applies to every parameter, including RMSNorm weights and embedding tables. The learning rate is constant at `0.001` with no warm-up, and the weight decay is `1.0`, as fixed by the brief for Task A. No setting is tuned for Task A.
+
+**Configs.** All five shipped configs use `d_model = 128`, `n_heads = 4`, `input_injection = true`, `p = 113`, `lr = 0.001`, `weight_decay = 1.0`, `grad_clip = 1.0` and `device = auto`.
+
+| File | Model | Variant | f | max_steps | eval_every | stop_when_grokked | Threads |
+|---|---|---|---|---|---|---|---|
+| `configs/task_a_1x1.yaml` | `1x1` | `frac30` | 0.3 | 30,000 | 100 | true | 2 |
+| `configs/task_a_1x6.yaml` | `1x6` | `frac30` | 0.3 | 30,000 | 100 | true | 3 |
+| `configs/task_a_1x1_frac50.yaml` | `1x1` | `frac50` | 0.5 | 30,000 | 100 | true | 2 |
+| `configs/task_a_1x6_frac50.yaml` | `1x6` | `frac50` | 0.5 | 30,000 | 100 | true | 3 |
+| `configs/task_a_sanity.yaml` | `1x1` | `sanity` | 0.3 | 2,000 | 50 | false | 5 |
+
+`max_steps = 30,000` is a cap, not a prediction of when grokking happens. The thread counts let the `1x1` and `1x6` runs of one seed run side by side within 5 threads.
+
+**Eval_Points.** Train and test accuracy and loss are measured at step 0, at every multiple of `eval_every`, and at the last step. Each evaluation uses all train or all test examples, in eval mode, without gradients. Accuracy is the fraction of examples whose arg-max logit at the answer position equals the label. Loss is the mean cross-entropy at the answer position. Step 0 records the untrained model, so every curve starts from the same reference point. These values form the run history.
+
+**Threshold_Step.** For one accuracy series, the Threshold_Step is the first Eval_Point with accuracy at least 0.99, or none. Its resolution is `eval_every`: the accuracy first reached 0.99 after the previous Eval_Point and at or before the Threshold_Step.
+
+**Grokking_Delay.**
+
+```
+delay = test Threshold_Step - train Threshold_Step
+```
+
+when both exist, and none otherwise. A negative delay is kept as computed. The `grokked` flag is true when the test Threshold_Step exists. A run whose test accuracy never reaches 0.99 is recorded as never grokked, with no delay. Such runs are counted separately in figures, not dropped and not given a delay.
+
+**Early stop.** With `stop_when_grokked` set, the run stops at the first Eval_Point where train and test accuracy are both at least 0.99, with stop reason `grokked`. Without it, or if that never happens, the run stops at `max_steps` with stop reason `max_steps`.
+
+**Divergence.** If the training loss of a step is NaN or infinite, no update is applied and the run stops with stop reason `diverged`. If a train or test loss at an Eval_Point is non-finite, that point is left out of the history and the run stops with stop reason `diverged`. `steps_run` is the last step whose update was applied. The record is still written; a diverged run is a result. If the untrained model already has a non-finite loss at step 0, the run raises an error and writes no record.
+
+**Final metrics.** The final train and test accuracy and loss are those of the last Eval_Point in the history. No checkpoint is selected.
+
+**Test monitoring.** Task A has no validation set. Test accuracy is monitored during training in order to measure grokking, as in the grokking literature (Power et al. [5], Nanda et al. [6]), which follows accuracy on held-out pairs over training. No setting and no checkpoint is chosen from test accuracy. The one use of test accuracy inside a run is the early stop above, which ends a run once both accuracies have reached the threshold.
+
+**Timing.** Timers use `time.perf_counter`. When the device is CUDA, `torch.cuda.synchronize` runs before every timer read, because CUDA work runs asynchronously.
+
+- `train_seconds`: the sum over training steps.
+- `eval_seconds`: the sum over train and test evaluations.
+- `total_seconds`: the whole training call, including the split, model building and log writes.
+- `inference_seconds_per_1000`: `1000 · (test evaluation seconds) / (test examples evaluated)`, summed over every test evaluation of the run, step 0 included.
+
+Wall-clock values are not repeatable across runs or machines (section 11), and other work on the machine slows them (section 16).
+
+**FLOP convention.** `forward_per_example` is the formula of section 8 with `T = 3` and `V = p`. The training estimate is
+
+```
+train_flops_estimate = 3 · forward_per_example · n_train · steps_run
+```
+
+The factor 3 counts the backward pass as twice the forward pass. This is a convention, not a measurement. It leaves out the optimizer update, the evaluation passes, and the operations listed in section 9.
+
+**Devices and threads.** With `device = auto`, the run uses CUDA when `torch.cuda.is_available()` is true and the CPU otherwise. With `device = cuda` and no CUDA, the run script exits with code 2 before any training step. `torch.set_num_threads` is called with the `--threads` value, or the config value when `--threads` is not given; it must lie between 1 and `os.cpu_count()`.
+
+**Repeatability.** The tests check that two CPU runs with the same config and seed, in one process, give bitwise equal per-step training losses. Runs with a different thread count or on a GPU may differ in the last bits (section 11).
+
+## 15 Statistics
+
+Every reported accuracy carries an interval. The three formulas below are computed by `src/looped_vs_stacked/stats.py`.
+
+**Wilson_Interval** for one run, with `k` correct answers out of `n`, `p̂ = k/n`, and `z` the 0.975 quantile of the standard normal distribution (`scipy.stats.norm.ppf(0.975)`, about 1.96):
+
+```
+centre     = (p̂ + z²/(2n)) / (1 + z²/n)
+half-width = z · sqrt(p̂(1 - p̂)/n + z²/(4n²)) / (1 + z²/n)
+interval   = (centre - half-width, centre + half-width)
+```
+
+The bounds are clipped to `[0, 1]`. At `k = 0` the lower bound is exactly 0, and at `k = n` the upper bound is exactly 1. The interval is defined for `n ≥ 1` and `0 ≤ k ≤ n`. Unlike the normal approximation `p̂ ± z·sqrt(p̂(1 - p̂)/n)`, it does not collapse to a single point at 0% or 100% accuracy. The tests check that 8/10, 0/10 and 10/10 give `(0.4902, 0.9433)`, `(0.0, 0.2775)` and `(0.7225, 1.0)` to within 5e-4.
+
+**T_Interval** for the mean of `n ≥ 2` per-seed values `x_1 .. x_n`:
+
+```
+mean ± t_{0.975, n-1} · s / sqrt(n)
+s = sqrt( Σ (x_i - mean)² / (n - 1) )
+```
+
+`t_{0.975, n-1}` is `scipy.stats.t.ppf(0.975, n - 1)`: 2.776 for 5 seeds and 4.303 for 3 seeds, rounded to three decimals. The tests check that `[1, 2, 3, 4, 5]` gives mean 3.0 and `(1.0368, 4.9632)` to within 5e-4.
+
+**Paired_Difference** of two models A and B trained with the same seeds:
+
+```
+d_i = a_i - b_i       for each seed i
+```
+
+followed by the T_Interval of `d_1 .. d_n`. The two lists must have the same length, in the same seed order. Runs of the same seed share the split (section 13) and the `seed_everything` value, so taking differences per seed removes the part of the variation that the two runs of a seed share, such as which pairs are in the train set. Models of different sizes still draw different initial weights from the same seed. An interval of the differences that excludes 0 indicates a difference between the two models at the 95% level for this set of seeds. The tests check that `a = [0.9, 0.8, 0.85, 0.95, 0.7]` and `b = [0.5, 0.6, 0.55, 0.65, 0.4]` give mean 0.3 and `(0.2122, 0.3878)` to within 5e-4.
+
+**Which interval each report uses.**
+
+| Quantity | Interval |
+|---|---|
+| Final train and test accuracy of one run (`wilson_95` in `metrics.json`) | Wilson_Interval |
+| Mean over seeds, for example the mean Grokking_Delay in the Task A figure | T_Interval, drawn only when at least 2 values exist |
+| Difference between two models over the same seeds (later milestones) | Paired_Difference |
+
+The mean Grokking_Delay is taken over the seeds that grokked. Seeds that never grokked are reported as a count next to it (section 14), so that the mean is not read as covering every seed.
+
+## 16 Run records
+
+**Run config.** One YAML file in `configs/` describes one run. It must hold exactly these keys: `task`, `model`, `variant`, `d_model`, `n_heads`, `input_injection`, `modulus`, `train_fraction`, `lr`, `weight_decay`, `grad_clip`, `max_steps`, `eval_every`, `stop_when_grokked`, `threads` and `device`. There are no defaults: a missing key, an unknown key, a wrong type (a bool is not a number; an integer is accepted for a float key) or a value out of range is rejected with a message naming the key and the value. PyYAML reads `1e-3` as a string, so the shipped configs write the learning rate as `0.001`. The seed is not in the file; it is the `--seed` argument of `scripts/run_experiment.py`, so one config serves every seed. An invalid config or argument exits with code 2 before a model is built or a file is written.
+
+**Metrics_File.** Each finished run writes one committed file at
+
+```
+results/task_a/<model>/<variant>/seed_<n>/metrics.json
+```
+
+with these fields:
+
+| Field | Content |
+|---|---|
+| `schema_version` | Layout version, 1 |
+| `task`, `model`, `variant`, `seed` | Identify the run |
+| `config_path`, `config` | The config file as given on the command line, with forward slashes, and every config value |
+| `environment` | `git_commit`, `git_dirty`, Python, PyTorch and NumPy versions, platform string |
+| `device`, `threads` | Where the run trained and the thread count in effect |
+| `parameters` | `block` and `total` counts (section 7) |
+| `flops` | `forward_per_example` and `train_flops_estimate` (section 14) |
+| `wall_clock` | `train_seconds`, `eval_seconds`, `total_seconds`, `inference_seconds_per_1000`, `under_load` |
+| `data` | `modulus`, `train_fraction`, `n_train`, `n_test` |
+| `steps_run`, `stop_reason` | Last applied step; `max_steps`, `grokked` or `diverged` (section 14) |
+| `history` | `step`, `train_loss`, `train_acc`, `test_loss`, `test_acc` at every kept Eval_Point |
+| `final` | Step, then for train and test: `correct`, `total`, `accuracy`, `loss`, `wilson_95` |
+| `grokking` | `threshold` (0.99), `train_step`, `test_step`, `delay`, `grokked` |
+| `chance_accuracy` | `1/p`, the accuracy of a uniform random guess |
+
+`git_dirty` is true when a tracked file differs from the commit; untracked files do not count. If git cannot be read, both git fields are the string `unknown` and the run continues. A record with `git_dirty` true does not name the exact code that ran.
+
+**Atomic write.** The JSON is written to `metrics.json.tmp` in the same directory, flushed and synced to disk, then moved onto `metrics.json` with `os.replace`, which is atomic within one directory on Windows and Linux. The temp file is removed whether or not the write succeeded, so a failed write leaves any earlier `metrics.json` unchanged. NaN and infinity are rejected, so a non-finite value cannot reach a committed record. A run that is killed leaves at most a temp file, never a partial `metrics.json`.
+
+**Skip rule.** If the `metrics.json` of a run already exists, the run script prints a skip message naming the path, trains nothing and exits with code 0. A stale temp file does not count and is overwritten. To rerun a finished run, its `metrics.json` must be moved away first.
+
+**under_load rule.** Every run keeps an activity marker `<logs-dir>/active/<run_name>.marker`, with `run_name = task_a_<model>_<variant>_seed<n>`. At the start, and then every 30 seconds, the run refreshes the modification time of its marker and looks at the other markers. If any other marker was refreshed less than 600 seconds ago, `under_load` becomes true and stays true for the rest of the run. The marker is deleted when the run ends, whether normally or by an exception. Markers are judged by file time, not by process id, because checking a process id with `os.kill(pid, 0)` terminates the process on Windows, and the marker of a crashed run goes stale on its own.
+
+Limits of `under_load`:
+
+- It sees only runs of `scripts/run_experiment.py` that use the same `<logs-dir>`. A benchmark, a test run, another program or a run with a different `--logs-dir` does not set it.
+- It records whether another run was seen, not how many runs, for how long, or how many threads they used.
+- A run that crashed less than 600 seconds ago still counts until its marker is 600 seconds old.
+- Checks are 30 seconds apart. If another run starts and ends between two checks, this run does not see it, although the other run sees this one.
+
+A record with `under_load` false therefore does not prove that the machine was idle. Timings from records with `under_load` true are slowed by an unknown amount.
+
+**Train_Log.** The per-step log is written to
+
+```
+<logs-dir>/task_a/<model>/<variant>/seed_<n>/train_log.csv
+```
+
+with `<logs-dir>` defaulting to `logs`, which is git-ignored. It has one row per training step from step 1 and the columns `step`, `train_loss`, `grad_norm`, `lr`, `train_acc`, `test_acc`, `test_loss` and `elapsed_seconds`. The three evaluation columns are filled only at Eval_Points; the step-0 evaluation goes into the history only. A run that starts overwrites any earlier log at the same path. The log is for inspection; no reported number is read from it.
